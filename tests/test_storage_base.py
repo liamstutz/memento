@@ -69,27 +69,50 @@ class TestMemoryCache:
             content_key=VersionedDataSourceKey("key", "def456"),
         )
 
-    @pytest.mark.skip(reason="test needs further investigation")
-    def test_pd_linreg_mem_usage(self):
-        empty_s = pd.Series(dtype=int)
-        assert 0 == MemoryCache._pd_linreg_mem_usage(empty_s, sample_size=10)
+    @pytest.mark.parametrize("as_frame", [False, True])
+    def test_skewed_sample_cannot_reduce_cache_usage(self, as_frame):
+        values = pd.Series(["x"] * 1000, dtype=object)
+        # Put the large entry in the smaller part of the old split sample.
+        values.iloc[np.random.RandomState(0).choice(1000, 100, replace=False)[0]] = (
+            "x" * 20000
+        )
+        data = values.to_frame() if as_frame else values
+        cache = MemoryCache(1)
+        state = np.random.get_state()
+        try:
+            np.random.seed(0)
+            cache.put(self.get_dummy_memento(), data, has_result=True)
+        finally:
+            np.random.set_state(state)
+        assert cache.memory_usage >= values.memory_usage(deep=False)
 
-        small_s = pd.Series([1, 2, 3, 4, 5])
-        # pandas 0.24: 120      pandas 0.25: 168
-        assert 120 <= MemoryCache._pd_linreg_mem_usage(small_s, sample_size=10) <= 168
+    def test_dataframe_estimation_preserves_random_stream(self):
+        state = np.random.get_state()
+        try:
+            np.random.seed(7)
+            MemoryCache._estimate_object_size(pd.DataFrame({"x": range(1000)}))
+            assert np.random.random() == np.random.RandomState(7).random()
+        finally:
+            np.random.set_state(state)
 
-        big_s = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
-        assert 176 == MemoryCache._pd_linreg_mem_usage(big_s, sample_size=10)
+    @pytest.mark.parametrize("length", [0, 5, 11, 1000])
+    def test_pd_linreg_mem_usage(self, length):
+        series = pd.Series(range(length), dtype="int64")
+        for obj in (series, series.to_frame()):
+            assert MemoryCache._pd_linreg_mem_usage(
+                obj, sample_size=10
+            ) == MemoryCache._pd_mem_usage(obj)
 
-        empty_df = pd.DataFrame()
-        assert 0 == MemoryCache._pd_linreg_mem_usage(empty_df, sample_size=10)
-
-        small_df = pd.DataFrame({"Small Series": small_s})
-        # pandas 0.24: 120      pandas 0.25: 168
-        assert 120 <= MemoryCache._pd_linreg_mem_usage(small_df, sample_size=10) <= 168
-
-        big_df = pd.DataFrame({"Big Series": big_s})
-        assert 176 == MemoryCache._pd_linreg_mem_usage(big_df, sample_size=10)
+    def test_estimate_shared_categories_and_row_payloads(self):
+        labels = pd.Series(["quote"] * 1000, dtype=object)
+        data = pd.DataFrame(
+            {"name": labels, "market": labels.astype("category"), "value": range(1000)}
+        )
+        for index in (data.index, pd.Index(labels, dtype=object)):
+            data.index = index
+            assert MemoryCache._estimate_object_size(data) == MemoryCache._pd_mem_usage(
+                data
+            )
 
     @pytest.mark.needs_canonical_version
     def test_cache_key_for_memento(self):

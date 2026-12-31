@@ -15,6 +15,7 @@
 import hashlib
 import io
 import pickle
+import random
 from io import BytesIO, TextIOWrapper
 import json
 import os
@@ -1096,27 +1097,39 @@ class MemoryCache:
     def _pd_linreg_mem_usage(
         obj: Union[pd.DataFrame, pd.Series], sample_size: int = 100
     ) -> int:
-        """
-        A good estimate of memory usage for DataFrames and Series without taking too much time.
-        Methodology splits the sample unevenly, deeply computes the memory usage of each split,
-        and uses the results of a linear regression to estimate the deep memory usage of the full
-        data.
-        """
-
-        # handle too little data to make sampling worth it
-        # maybe the threshold should be a multiple of the sample size?
+        """Estimate deep memory without extrapolating a possibly negative slope."""
         if len(obj) <= sample_size:
             return MemoryCache._pd_mem_usage(obj)
 
-        sample = obj.sample(sample_size)
-        split = sample_size // 3
-        small = sample.iloc[:split]
-        big = sample.iloc[split:]
-        small_mem = MemoryCache._pd_mem_usage(small)
-        big_mem = MemoryCache._pd_mem_usage(big)
-        m = (big_mem - small_mem) / (len(big) - len(small))
-        b = big_mem - m * len(big)
-        return int(m * len(obj) + b)
+        # Sampling with pandas can allocate a full permutation of the rows
+        # and advance the caller's NumPy random stream.
+        positions = random.Random(0).sample(range(len(obj)), sample_size)
+
+        def estimate(values):
+            # Count the original index once. A sampled RangeIndex would
+            # otherwise look like a full array of integer labels.
+            kwargs = {} if isinstance(values, pd.Index) else {"index": False}
+            if isinstance(values, pd.MultiIndex) or not (
+                pd.api.types.is_object_dtype(values.dtype)
+                or isinstance(values.dtype, pd.StringDtype)
+            ):
+                # In particular, categorical dictionaries are shared across
+                # rows and must not be multiplied by the sampling ratio.
+                return int(values.memory_usage(deep=True, **kwargs))
+
+            sample = values.take(positions)
+            extra = sample.memory_usage(deep=True, **kwargs) - sample.memory_usage(
+                **kwargs
+            )
+            return (
+                int(values.memory_usage(**kwargs))
+                + max(0, int(extra)) * len(obj) // sample_size
+            )
+
+        size = estimate(obj.index)
+        if isinstance(obj, pd.Series):
+            return size + estimate(obj)
+        return size + sum(estimate(column) for _, column in obj.items())
 
     @staticmethod
     def _estimate_object_size(obj: object) -> int:

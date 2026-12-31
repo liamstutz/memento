@@ -117,6 +117,19 @@ class TestStorageFilesystemWithMemoryCache(StorageBackendTester):
         m.Environment.set(self.original_env)
         super().teardown_method()
 
+    def test_is_all_memoized_with_iterator(self):
+        cached = fn1.fn_reference().with_args(1)
+        stored = fn1.fn_reference().with_args(2)
+        missing = fn1.fn_reference().with_args(3)
+        for ref in (cached, stored):
+            self.backend.memoize(None, self.get_dummy_memento(ref), 1)
+        cache = cast(FilesystemStorageBackend, self.backend)._memory_cache
+        cache.forget_call(stored.fn_reference_with_arg_hash())
+
+        assert self.backend.is_all_memoized(iter([]))
+        assert self.backend.is_all_memoized(iter([cached, stored]))
+        assert not self.backend.is_all_memoized(iter([cached, stored, missing]))
+
     def test_cache_eviction(self):
         cache = cast(FilesystemStorageBackend, self.backend)._memory_cache
         for i in range(0, 32):

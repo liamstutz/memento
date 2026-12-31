@@ -1401,13 +1401,15 @@ class StorageBackendBase(StorageBackend, ABC):
         )
 
     def is_all_memoized(self, fns: Iterable[FunctionReferenceWithArguments]) -> bool:
-        if self._memory_cache:
-            if self._memory_cache.is_all_memoized(fns):
-                return True
-            # if not in memory cache, fall back to storage
-        return self._metadata_source.all_mementos_exist(
-            [fn.fn_reference_with_arg_hash() for fn in fns]
-        )
+        # The caller may supply a one-shot iterator. Collect cache misses in
+        # the same pass so the storage query cannot lose them.
+        missing = [
+            fn.fn_reference_with_arg_hash()
+            for fn in fns
+            if not self._memory_cache
+            or not self._memory_cache.is_memoized(fn.fn_reference, fn.arg_hash)
+        ]
+        return not missing or self._metadata_source.all_mementos_exist(missing)
 
     def list_functions(self) -> List[FunctionReference]:
         # Do not consult cache since it would not give us the full picture
